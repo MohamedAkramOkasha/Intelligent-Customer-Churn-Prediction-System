@@ -70,28 +70,36 @@
     "MonthlyCharges",
     "TotalCharges"
   ],
-  "profit_threshold": 0.2,
+  "profit_threshold": 0.46,
   "profit_assumptions": {
-    "cost_per_customer": 40.0,
+    "cost_per_contact": 40.0,
     "save_rate": 0.25,
-    "revenue_horizon_months": 12
+    "margin": 0.5,
+    "discount_pct": 0.15,
+    "discount_months": 3,
+    "offer_uptake": 0.5,
+    "horizon_months": 12
   },
   "test_campaign_by_threshold": {
     "f1": {
       "threshold": 0.35,
-      "contacted": 477,
       "churners_reached": 276,
-      "revenue_saved": 62575.2,
-      "cost": 19080.0,
-      "net_profit": 43495.2
+      "contacted": 477,
+      "margin_saved": 31287.6,
+      "discount_cost": 5828.5,
+      "contact_cost": 19080.0,
+      "cost": 24908.5,
+      "net_profit": 6379.1
     },
     "profit": {
-      "threshold": 0.2,
-      "contacted": 675,
-      "churners_reached": 320,
-      "revenue_saved": 71247.45,
-      "cost": 27000.0,
-      "net_profit": 44247.45
+      "threshold": 0.46,
+      "churners_reached": 213,
+      "contacted": 328,
+      "margin_saved": 24556.5,
+      "discount_cost": 3890.64,
+      "contact_cost": 13120.0,
+      "cost": 17010.64,
+      "net_profit": 7545.86
     }
   },
   "fast_mode": false

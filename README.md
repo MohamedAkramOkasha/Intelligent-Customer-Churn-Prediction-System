@@ -113,23 +113,35 @@ above 5 points **and** a prediction outside the interval. Regenerate with
 
 The production threshold (0.35) maximises F1, which counts every churner and every false alarm
 equally. A retention team cares about money instead, so a second threshold maximises
-**expected net campaign profit** using the Retention planner's assumptions:
+**expected net campaign profit**. Everyone above the threshold is contacted and offered a discount:
 
-`net profit = save rate × 12 months of revenue from each churner contacted − cost × everyone contacted`
+```
+net profit = Σ churners contacted      save rate × (12 months of margin − discount)
+           − Σ non-churners contacted  offer uptake × discount
+           − cost per contact × everyone contacted
+```
 
-Both thresholds are chosen on out-of-fold training predictions and compared on the test set
-(defaults: $40 per contact, 25% save rate):
+Three things a revenue-only model gets wrong are built in: a save keeps **contribution margin, not
+revenue**; saved customers are **paid with a discount**; and customers who would have stayed anyway
+still **take the discount**, which is pure loss (charged at full revenue, since a price cut on
+revenue you would have collected anyway drops straight to profit).
 
-| Threshold | Contacted | Churners reached | Precision | Net profit (test set) |
-|---|---|---|---|---|
-| F1-optimal **0.35** | 477 | 276 | 58% | $43,495 |
-| Profit-optimal **0.20** | 675 | 320 | 47% | $44,247 |
+Both thresholds are chosen on out-of-fold training predictions and compared on the test set.
+Defaults (illustrative, set in `config.py`): $40 per contact, 25% save rate, 50% contribution
+margin, 15% discount for 3 months, 50% offer uptake by non-churners.
 
-Because a saved customer is worth far more than a $40 contact, it pays to reach further down the
-risk ranking, accepting lower precision. Here the gain is modest (about $750, since the profit curve
-is flat near its peak), but the gap grows as contacts get cheaper or saves more valuable. The
-dashboard recomputes the profit threshold live as you change the assumptions in the sidebar. The
-API's `will_churn` flag keeps using the F1 threshold.
+| Threshold | Contacted | Churners reached | Precision | Margin saved | Discounts | Net profit (test set) |
+|---|---|---|---|---|---|---|
+| F1-optimal **0.35** | 477 | 276 | 58% | $31,288 | $5,829 | $6,379 |
+| Profit-optimal **0.46** | 328 | 213 | 65% | $24,557 | $3,891 | **$7,546** |
+
+Once margin and discounts are counted, the profit threshold sits **above** the F1 threshold:
+borderline customers cost more in contacts and wasted discounts than they return, so it contacts
+about a third fewer people and makes about 18% more. A revenue-only version of the same model
+pointed the other way (threshold 0.20, "$44K" profit), which overstated the campaign's value about
+six times. The result is sensitive to the assumptions, so the dashboard recomputes it live as you
+change all six in the sidebar. The API's `will_churn` flag keeps using the F1 threshold. After
+changing the defaults, `python -m churn.economics` refreshes the metadata without retraining.
 
 ## Key insights
 
@@ -191,7 +203,8 @@ For each customer:
    they address**, so the top action targets *this* customer's real churn drivers.
 3. **Intensity by tier:** Critical gets up to 4 actions, a 48h SLA and up to 25% discount
    authority; Low gets 1 light-touch action.
-4. **Economics:** revenue at risk, estimated campaign cost and the **break-even save rate**.
+4. **Economics:** revenue and margin at risk, estimated campaign cost and the **break-even save rate**
+   (computed on margin, not revenue).
 
 The dashboard's **Retention planner** adds a campaign ROI simulator (choose target tiers, save
 rate and cost per contact) and an exportable priority call list.
@@ -352,7 +365,7 @@ Inputs are validated by Pydantic: unknown categories, negative charges or missin
 |---|---|
 | **Executive overview** | KPIs, risk-tier distribution, revenue at risk by segment, churn drivers, tenure curve |
 | **Customer predictor** | Edit any profile (or load a test-set customer) → gauge, SHAP drivers, retention plan |
-| **Retention planner** | Campaign ROI simulator + prioritised, downloadable call list (save rate and cost per contact are set in the sidebar and shared with the profit threshold) |
+| **Retention planner** | Campaign ROI simulator (margin, contact and discount costs) + prioritised, downloadable call list; the campaign assumptions are set in the sidebar and shared with the profit threshold |
 | **Batch scoring** | Upload a CSV (try `data/sample/sample_customers.csv`) → scores, tiers, segments, download |
 | **Model performance** | Comparison table, ROC/PR curves, confusion matrix, calibration by tier & segment, F1 vs. profit threshold |
 | **Explainability** | Global SHAP importance, beeswarm, feature-effect explorer |
@@ -382,7 +395,7 @@ Inputs are validated by Pydantic: unknown categories, negative charges or missin
 ├── models/                  # Trained bundle, metadata, comparison, curves, SHAP
 ├── reports/figures/         # Generated plots
 ├── data/raw | processed/    # Source data & scored customers
-├── tests/                   # 54 tests: data, features, segmentation, recommendations, economics,
+├── tests/                   # 57 tests: data, features, segmentation, recommendations, economics,
 │                            #           calibration, model, API + auth, dashboard
 ├── Dockerfile · docker-compose.yml · .env.example · Makefile · pyproject.toml
 └── .github/workflows/ci.yml # Lint → train → test → Docker build & smoke test
@@ -406,7 +419,7 @@ Inputs are validated by Pydantic: unknown categories, negative charges or missin
 ## Testing
 
 ```bash
-pytest     # 54 tests
+pytest     # 57 tests
 ```
 
 Covers data cleaning and validation, feature engineering edge cases (tenure 0), segment
@@ -422,7 +435,7 @@ also builds the Docker image and smoke-tests the running container, including a 
   (e.g. Cox / XGBoost-AFT) would answer *when*, not just *whether*.
 - Recommendation impacts and costs are **illustrative assumptions**. In production they should
   be learned from A/B-tested campaigns (uplift modelling).
-- The profit threshold uses realised outcomes and fixed cost/save-rate assumptions; uplift
+- The profit threshold uses realised outcomes and fixed margin, discount, cost and save-rate assumptions; uplift
   modelling would target customers the campaign can actually change, not just likely churners.
 - Next steps: model monitoring and drift detection, an MLflow model registry, key rotation /
   per-client keys and rate limiting on the API.

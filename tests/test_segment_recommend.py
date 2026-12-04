@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from churn import config
 from churn.features import FeatureEngineer
 from churn.recommend import RULES, recommend
 from churn.segment import risk_tier, segment_customers, segment_summary, value_segment
@@ -43,7 +44,11 @@ def test_recommendations_follow_shap_drivers(high_risk):
     assert recs[0]["id"] == "autopay_incentive"
     assert recs[0]["priority"] == "High"
     assert 1 <= len(recs) <= 4
-    assert plan["economics"]["annual_revenue_at_risk"] == pytest.approx(0.85 * 99.5 * 12, rel=1e-3)
+    econ = plan["economics"]
+    assert econ["annual_revenue_at_risk"] == pytest.approx(0.85 * 99.5 * 12, rel=1e-3)
+    margin = econ["annual_revenue_at_risk"] * config.DEFAULT_CONTRIBUTION_MARGIN
+    assert econ["annual_margin_at_risk"] == pytest.approx(margin, rel=1e-3)
+    assert econ["break_even_save_rate"] == pytest.approx(econ["est_campaign_cost"] / margin, abs=1e-3)
 
 
 def test_ineligible_rules_are_never_recommended(low_risk):

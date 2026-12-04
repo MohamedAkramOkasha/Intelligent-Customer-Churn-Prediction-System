@@ -248,7 +248,10 @@ def recommend(
         )
 
     monthly_charges = float(customer.get("MonthlyCharges", 0.0))
-    revenue_at_risk = churn_probability * monthly_charges * 12
+    horizon = config.REVENUE_HORIZON_MONTHS
+    revenue_at_risk = churn_probability * monthly_charges * horizon
+    # Revenue is not profit: a save only keeps the contribution margin.
+    margin_at_risk = revenue_at_risk * config.DEFAULT_CONTRIBUTION_MARGIN
     total_cost = sum(r["est_monthly_cost"] for r in recs) * 3  # offers run ~3 months
 
     return {
@@ -256,9 +259,11 @@ def recommend(
         "recommendations": recs,
         "economics": {
             "annual_revenue_at_risk": round(revenue_at_risk, 2),
+            "annual_margin_at_risk": round(margin_at_risk, 2),
             "est_campaign_cost": round(total_cost, 2),
-            "break_even_save_rate": round(total_cost / revenue_at_risk, 3)
-            if revenue_at_risk > 0
+            # Share of customers like this one the plan must retain to cover its cost.
+            "break_even_save_rate": round(total_cost / margin_at_risk, 3)
+            if margin_at_risk > 0
             else None,
         },
     }

@@ -155,9 +155,14 @@ SEGMENT_DESCRIPTIONS = {
 # profit-based decision threshold)
 # --------------------------------------------------------------------------- #
 OOF_PATH = MODELS_DIR / "oof_predictions.csv"
-DEFAULT_SAVE_RATE = 0.25          # share of contacted churners the campaign retains
-DEFAULT_COST_PER_CUSTOMER = 40.0  # USD per contacted customer
-REVENUE_HORIZON_MONTHS = 12       # value of a saved customer = MonthlyCharges x horizon
+# Illustrative assumptions: replace with finance's numbers and A/B-test results.
+DEFAULT_SAVE_RATE = 0.25            # share of contacted churners the campaign retains
+DEFAULT_COST_PER_CUSTOMER = 40.0    # USD per contacted customer (agent time, channel cost)
+DEFAULT_CONTRIBUTION_MARGIN = 0.50  # share of revenue left after the cost of serving it
+DEFAULT_DISCOUNT_PCT = 0.15         # retention discount on the monthly bill ...
+DEFAULT_DISCOUNT_MONTHS = 3         # ... for this many months (matches the contract offer)
+DEFAULT_OFFER_UPTAKE = 0.50         # share of contacted non-churners who take the discount
+REVENUE_HORIZON_MONTHS = 12         # a saved customer is valued over this many months
 
 # --------------------------------------------------------------------------- #
 # Calibration report

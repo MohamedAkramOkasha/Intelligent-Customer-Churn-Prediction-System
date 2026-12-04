@@ -24,7 +24,12 @@ import charts  # noqa: E402
 
 from churn import config  # noqa: E402
 from churn.calibration import calibration_report  # noqa: E402
-from churn.economics import best_profit_threshold, customer_value, net_profit  # noqa: E402
+from churn.economics import (  # noqa: E402
+    CampaignAssumptions,
+    best_profit_threshold,
+    expected_campaign_value,
+    net_profit,
+)
 from churn.economics import profit_curve as compute_profit_curve  # noqa: E402
 from churn.predict import ChurnService  # noqa: E402
 from churn.segment import segment_customers, segment_summary  # noqa: E402
@@ -167,6 +172,21 @@ with st.sidebar:
                                "campaign retains.")
     COST = st.number_input("Cost per contacted customer ($)", 0.0, 500.0,
                            config.DEFAULT_COST_PER_CUSTOMER, 5.0)
+    with st.expander("Margin and offer assumptions"):
+        MARGIN = st.slider("Contribution margin", 0.1, 0.9, config.DEFAULT_CONTRIBUTION_MARGIN, 0.05,
+                           help="Share of revenue left after the cost of serving the customer. "
+                                "A save keeps margin, not revenue.")
+        DISCOUNT = st.slider("Retention discount", 0.0, 0.5, config.DEFAULT_DISCOUNT_PCT, 0.05,
+                             help="Discount on the monthly bill offered to everyone contacted.")
+        DISCOUNT_MONTHS = st.number_input("Discount duration (months)", 0, 24,
+                                          config.DEFAULT_DISCOUNT_MONTHS, 1)
+        UPTAKE = st.slider("Offer uptake by non-churners", 0.0, 1.0, config.DEFAULT_OFFER_UPTAKE, 0.05,
+                           help="Share of contacted customers who would have stayed anyway but "
+                                "still take the discount: pure loss.")
+    ASSUMPTIONS = CampaignAssumptions(
+        cost_per_contact=COST, save_rate=SAVE_RATE, margin=MARGIN, discount_pct=DISCOUNT,
+        discount_months=int(DISCOUNT_MONTHS), offer_uptake=UPTAKE,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -294,7 +314,8 @@ def render_result(result: dict, source: str) -> None:
             m2.metric("Est. campaign cost", f"${econ['est_campaign_cost']:,.0f}")
             be = econ.get("break_even_save_rate")
             m3.metric("Break-even save rate", f"{be:.0%}" if be is not None else "n/a",
-                      help="Share of customers like this one the campaign must retain to pay for itself.")
+                      help="Share of customers like this one the plan must retain for the margin "
+                           "it keeps to pay for the plan.")
             st.markdown(f"**Playbook:** {pb['summary']}  \n"
                         f"<span class='muted'>SLA: {pb['sla']} · Owner: {pb['owner']} · "
                         f"Max discount: {pb['max_discount_pct']}%</span>", unsafe_allow_html=True)
@@ -347,17 +368,21 @@ def page_planner() -> None:
     c1, c4 = st.columns([2, 1])
     tiers = c1.multiselect("Target risk tiers", charts.TIER_ORDER, default=["High", "Critical"])
     min_value = c4.number_input("Min. monthly charges ($)", 0.0, 120.0, 0.0, 5.0)
-    save_rate, cost = SAVE_RATE, COST
-    st.caption(f"Save rate {save_rate:.0%} and ${cost:,.0f} per contact, set in the sidebar.")
+    a = ASSUMPTIONS
+    st.caption(f"Save rate {a.save_rate:.0%}, ${a.cost_per_contact:,.0f} per contact, "
+               f"{a.margin:.0%} margin, {a.discount_pct:.0%} discount for {a.discount_months} months "
+               f"({a.offer_uptake:.0%} uptake by non-churners), set in the sidebar.")
 
     target = active[active["risk_tier"].isin(tiers) & (active["MonthlyCharges"] >= min_value)]
-    saved = target["annual_revenue_at_risk"].sum() * save_rate
-    spend = len(target) * cost
-    roi = (saved - spend) / spend if spend else 0
+    ev = expected_campaign_value(target["churn_probability"], target["MonthlyCharges"], a)
+    spend = ev["cost"]
+    roi = ev["net_profit"] / spend if spend else 0
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Customers targeted", f"{len(target):,}")
-    m2.metric("Expected revenue retained", f"${saved:,.0f}")
-    m3.metric("Campaign cost", f"${spend:,.0f}")
+    m2.metric("Expected margin retained", f"${ev['margin_saved']:,.0f}",
+              help="Contribution margin kept from expected saves over 12 months, before discounts.")
+    m3.metric("Campaign cost", f"${spend:,.0f}",
+              help=f"Contacts ${ev['contact_cost']:,.0f} + discounts ${ev['discount_cost']:,.0f}.")
     m4.metric("ROI", f"{roi:.0%}", delta="profitable" if roi > 0 else "loss-making",
               delta_color="normal" if roi > 0 else "inverse")
 
@@ -526,14 +551,14 @@ def section_thresholds() -> None:
     # threshold, with the campaign assumptions from the sidebar.
     f1_t = float(service.threshold)
     profit_t = best_profit_threshold(oof["actual_churn"], oof["oof_probability"],
-                                     customer_value(oof["MonthlyCharges"]), COST, SAVE_RATE)
+                                     oof["MonthlyCharges"], ASSUMPTIONS)
 
     test = scored[scored["split"] == "test"]
     y, p = test["actual_churn"].to_numpy(), test["churn_probability"].to_numpy()
-    value = customer_value(test["MonthlyCharges"])
+    monthly = test["MonthlyCharges"].to_numpy()
 
     def outcome(t: float) -> dict:
-        r = net_profit(y, p, value, t, COST, SAVE_RATE)
+        r = net_profit(y, p, monthly, t, ASSUMPTIONS)
         flagged = p >= t
         tp = int((flagged & (y == 1)).sum())
         precision = tp / max(int(flagged.sum()), 1)
@@ -548,8 +573,9 @@ def section_thresholds() -> None:
          "Balances precision and recall; treats every churner and every false alarm as equally "
          "important. Chosen at training time and used for the API's `will_churn` flag."),
         (c2, "Profit-optimal threshold", profit_t, b,
-         f"Maximises net campaign profit with a {SAVE_RATE:.0%} save rate and ${COST:,.0f} per "
-         "contact (sidebar), weighting each churner by the revenue a save would preserve."),
+         f"Maximises net campaign profit with a {SAVE_RATE:.0%} save rate, ${COST:,.0f} per "
+         f"contact, {MARGIN:.0%} margin and a {DISCOUNT:.0%} discount (sidebar), weighting each "
+         "churner by the margin a save would preserve."),
     )
     for col, name, t, r, why in cards:
         with col.container(border=True):
@@ -558,28 +584,31 @@ def section_thresholds() -> None:
             st.metric("Net profit (test set)", f"${r['net_profit']:,.0f}")
             st.markdown(f"**{r['contacted']:,}** contacted · **{r['churners_reached']:,}** churners reached")
             st.caption(f"Precision {r['precision']:.0%} · Recall {r['recall']:.0%} · F1 {r['f1']:.3f} · "
-                       f"Revenue saved ${r['revenue_saved']:,.0f} · Cost ${r['cost']:,.0f}")
+                       f"Margin saved ${r['margin_saved']:,.0f} · Contacts ${r['contact_cost']:,.0f} · "
+                       f"Discounts ${r['discount_cost']:,.0f}")
 
     diff = b["net_profit"] - a["net_profit"]
     extra = b["contacted"] - a["contacted"]
     if abs(profit_t - f1_t) < 0.005:
         verdict = "Under these assumptions the two thresholds coincide."
     elif profit_t < f1_t:
-        verdict = (f"The profit threshold is **lower**: a saved customer is worth more than a "
-                   f"${COST:,.0f} contact, so it pays to reach more customers and accept more false "
-                   f"alarms ({extra:+,} contacts, {diff:+,.0f} USD net on the test set).")
+        verdict = (f"The profit threshold is **lower**: the margin a save preserves outweighs the "
+                   f"contact and discount costs, so it pays to reach more customers and accept more "
+                   f"false alarms ({extra:+,} contacts, {diff:+,.0f} USD net on the test set).")
     else:
-        verdict = (f"The profit threshold is **higher**: at ${COST:,.0f} per contact, borderline "
-                   f"customers cost more than they are expected to return, so it contacts fewer "
+        verdict = (f"The profit threshold is **higher**: once contacts, discounts given to customers "
+                   f"who would have stayed, and margin (not revenue) are counted, borderline "
+                   f"customers cost more than they return, so it contacts fewer "
                    f"({extra:+,} contacts, {diff:+,.0f} USD net on the test set).")
     st.markdown(verdict)
 
-    curve = pd.DataFrame(compute_profit_curve(y, p, value, COST, SAVE_RATE))
+    curve = pd.DataFrame(compute_profit_curve(y, p, monthly, ASSUMPTIONS))
     show_chart(st, charts.profit_curve(curve, f1_t, profit_t))
     st.caption(
         "Both thresholds are chosen on out-of-fold training predictions and compared here on the "
-        "held-out test set (1,409 customers). Net profit = save rate x 12 months of revenue from "
-        "each churner contacted - cost x everyone contacted. Change the assumptions in the sidebar."
+        "held-out test set (1,409 customers). Net profit = save rate x (12 months of margin - "
+        "discount) for each churner contacted - discount x uptake for each non-churner contacted "
+        "- cost x everyone contacted. Change the assumptions in the sidebar."
     )
 
 
