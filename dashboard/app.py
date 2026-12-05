@@ -311,11 +311,19 @@ def render_result(result: dict, source: str) -> None:
             pb, econ = plan["playbook"], plan["economics"]
             m1, m2, m3 = st.columns(3)
             m1.metric("Revenue at risk (12m)", f"${econ['annual_revenue_at_risk']:,.0f}")
-            m2.metric("Est. campaign cost", f"${econ['est_campaign_cost']:,.0f}")
+            m2.metric("Est. offer cost (3 months)", f"${econ['est_campaign_cost']:,.0f}",
+                      help="Cost of the recommended offers below, each run for 3 months. It does not "
+                           "include the per-contact cost set in the sidebar.")
             be = econ.get("break_even_save_rate")
             m3.metric("Break-even save rate", f"{be:.0%}" if be is not None else "n/a",
                       help="Share of customers like this one the plan must retain for the margin "
-                           "it keeps to pay for the plan.")
+                           "it keeps to pay for the offers.")
+            parts = [f"{r['title']} ${r['est_monthly_cost']:,.2f}/mo"
+                     for r in plan["recommendations"] if r["est_monthly_cost"]]
+            if parts:
+                st.caption("Offer cost breakdown: (" + " + ".join(parts) + f") × 3 months = "
+                           f"${econ['est_campaign_cost']:,.2f}. Contacting the customer costs "
+                           f"${COST:,.0f} on top (sidebar).")
             st.markdown(f"**Playbook:** {pb['summary']}  \n"
                         f"<span class='muted'>SLA: {pb['sla']} · Owner: {pb['owner']} · "
                         f"Max discount: {pb['max_discount_pct']}%</span>", unsafe_allow_html=True)
@@ -411,7 +419,10 @@ def page_planner() -> None:
 def page_batch() -> None:
     st.header("Batch scoring")
     st.caption("Upload a CSV in the IBM Telco format (customerID optional; a Churn column is ignored). "
-               "Try `data/sample/sample_customers.csv`.")
+               "No file handy? Download the 25-customer sample, then upload it.")
+    sample = config.DATA_DIR / "sample" / "sample_customers.csv"
+    if sample.exists():
+        st.download_button("Download sample CSV", sample.read_bytes(), "sample_customers.csv", "text/csv")
     up = st.file_uploader("Customer CSV", type="csv")
     if up is not None:
         raw = pd.read_csv(up)
@@ -434,6 +445,10 @@ def page_batch() -> None:
     m2.metric("Predicted churners", f"{out['will_churn'].sum():,}", f"{out['will_churn'].mean():.1%}",
               delta_color="off")
     m3.metric("Annual revenue at risk", f"${out['annual_revenue_at_risk'].sum():,.0f}")
+    results = out.sort_values("churn_probability", ascending=False)
+    st.download_button("Download scored results (CSV)", results.to_csv(index=False).encode(),
+                       "scored_results.csv", "text/csv", type="primary",
+                       help="Every customer with churn probability, risk tier, segment and revenue at risk.")
     left, right = st.columns(2)
     show_chart(left, charts.tier_distribution(out))
     show_chart(right, charts.segment_revenue(segment_summary(out)))
@@ -449,8 +464,8 @@ def page_batch() -> None:
                                 "will_churn": st.column_config.CheckboxColumn("Predicted churn", width="small"),
                                 "annual_revenue_at_risk": st.column_config.NumberColumn(
                                     "Revenue at risk", format="$%.0f", width="small")})
-    st.download_button("Download scored CSV", view.to_csv(index=False).encode(), "scored_customers.csv",
-                       "text/csv")
+    st.download_button("Download filtered table (CSV)", view.to_csv(index=False).encode(),
+                       "scored_customers_filtered.csv", "text/csv")
 
 
 def page_models() -> None:
@@ -468,7 +483,23 @@ def page_models() -> None:
         "brier": "Brier ↓", "top20_capture": "Churners in top 20%", "threshold": "Threshold"})
     st.dataframe(table.style.format(precision=3).highlight_max(
         subset=["CV ROC-AUC", "Test ROC-AUC", "PR-AUC", "F1", "Recall", "Churners in top 20%"],
-        props="font-weight:700"), hide_index=True, row_height=TABLE_ROW_HEIGHT, width="stretch")
+        props="font-weight:700"), hide_index=True, row_height=TABLE_ROW_HEIGHT, width="stretch",
+        column_config={
+            "Churners in top 20%": st.column_config.Column(
+                help="Rank customers by predicted risk and contact only the top 20%: this is the share "
+                     "of all actual churners you would reach. Random targeting would reach 20%."),
+            "Brier ↓": st.column_config.Column(
+                help="Mean squared error of the probabilities; lower means better calibrated."),
+            "Threshold": st.column_config.Column(
+                help="F1-optimal cutoff, chosen on out-of-fold training predictions."),
+        })
+    st.markdown(
+        "**Why XGBoost?** XGBoost, logistic regression and random forest are within one CV standard "
+        "deviation of each other, so any of them would do. XGBoost is used because it has the best "
+        "cross-validated ROC-AUC (the selection rule fixed before looking at the test set) and the "
+        "best precision and F1 on the test set. In a regulated setting, logistic regression would be a "
+        "reasonable swap for its simplicity at almost no loss in accuracy."
+    )
 
     show_chart(st, charts.metric_comparison(comp))
     left, right = st.columns(2)
@@ -628,6 +659,8 @@ def page_explain() -> None:
     candidates = [f for f in imp["feature"] if f in scored.columns]
     feat = st.selectbox("Feature", candidates, format_func=lambda f: config.FEATURE_LABELS.get(f, f))
     show_chart(st, charts.dependence(scored, feat, config.FEATURE_LABELS.get(feat, feat)))
+    st.caption("Average predicted churn probability per category (or per customer, for numeric "
+               "features), across all customers. Observed churn rates can differ by a point or two.")
 
 
 {

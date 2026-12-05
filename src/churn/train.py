@@ -249,22 +249,71 @@ def plot_confusion(metrics: dict[str, float], model_label: str, threshold: float
     _save(fig, "confusion_matrix.png")
 
 
+# Dark card matching the dashboard theme (.streamlit/config.toml).
+DARK_BG, DARK_TEXT, DARK_GRID = "#16243d", "#e6edf7", "#2a3b5c"
+
+
+def readable_names(explainer: ChurnExplainer) -> list[str]:
+    """Transformed column names as dashboard labels, e.g. ``Contract type = Month-to-month``."""
+    names = []
+    for raw, source in zip(explainer.transformed_names, explainer.sources):
+        label = config.FEATURE_LABELS.get(source, source)
+        column = raw.split("__", 1)[-1]
+        names.append(label if column == source else f"{label} = {column[len(source) + 1:]}")
+    return names
+
+
+def _darken(fig: plt.Figure) -> None:
+    """Restyle a finished matplotlib figure for the dark theme."""
+    fig.patch.set_facecolor(DARK_BG)
+    for ax in fig.axes:
+        ax.set_facecolor(DARK_BG)
+        ax.tick_params(colors=DARK_TEXT, which="both")
+        for text in (ax.title, ax.xaxis.label, ax.yaxis.label):
+            text.set_color(DARK_TEXT)
+        for spine in ax.spines.values():
+            spine.set_color(DARK_GRID)
+        for label in ax.get_xticklabels() + ax.get_yticklabels():
+            label.set_color(DARK_TEXT)
+    for text in fig.texts:
+        text.set_color(DARK_TEXT)
+
+
+def _save_dark(fig: plt.Figure, name: str) -> None:
+    config.FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    fig.savefig(config.FIGURES_DIR / name, dpi=150, bbox_inches="tight", facecolor=DARK_BG)
+    plt.close(fig)
+
+
 def plot_shap(explainer: ChurnExplainer, X_test: pd.DataFrame, importance: pd.DataFrame) -> None:
     top = importance.head(15).iloc[::-1]
     fig, ax = plt.subplots(figsize=(8, 6))
     ax.barh(top["label"], top["mean_abs_shap"], color=PALETTE[0])
     ax.set(title="Global feature importance (mean |SHAP|, test set)",
            xlabel=f"Mean |SHAP value| ({explainer.output_units})")
-    ax.grid(axis="x", alpha=0.3)
-    _save(fig, "shap_importance_bar.png")
+    ax.grid(axis="x", color=DARK_GRID)
+    ax.set_axisbelow(True)
+    _darken(fig)
+    _save_dark(fig, "shap_importance_bar.png")
 
     values = explainer.shap_values(X_test)
     Xt = explainer._transform(X_test)
-    names = [n.split("__", 1)[-1] for n in explainer.transformed_names]
-    shap.summary_plot(values, Xt, feature_names=names, max_display=18, show=False)
+    shap.summary_plot(values, Xt, feature_names=readable_names(explainer), max_display=18,
+                      show=False)
     fig = plt.gcf()
     fig.suptitle("SHAP summary (beeswarm) - test set", y=1.0)
-    _save(fig, "shap_summary_beeswarm.png")
+    _darken(fig)
+    _save_dark(fig, "shap_summary_beeswarm.png")
+
+
+def regenerate_shap_figures() -> None:
+    """Redraw the SHAP figures from the saved model, without retraining."""
+    bundle = joblib.load(config.MODEL_PATH)
+    X, y, ids = load_dataset()
+    X_test = split(X, y, ids)[1]
+    explainer = ChurnExplainer(bundle["pipeline"], bundle["background"])
+    importance = pd.read_json(config.GLOBAL_IMPORTANCE_PATH)
+    plot_shap(explainer, X_test, importance)
 
 
 # --------------------------------------------------------------------------- #
@@ -425,8 +474,13 @@ def train(fast: bool = False) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train churn prediction models")
     parser.add_argument("--fast", action="store_true", help="small search for CI / smoke tests")
+    parser.add_argument("--shap-figures", action="store_true",
+                        help="only redraw the SHAP figures from the saved model")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.shap_figures:
+        regenerate_shap_figures()
+        return
     metadata = train(fast=args.fast)
     print(json.dumps(metadata["test_metrics"], indent=2))
 
